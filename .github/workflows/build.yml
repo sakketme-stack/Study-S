@@ -1,0 +1,83 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  # >>> Change your app name here (letters, numbers and spaces only) <<<
+  APP_NAME: Study-S
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Create Android app
+        run: |
+          mkdir -p app && cd app
+          npm init -y
+          npm i @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          mkdir www
+          cp ../index.html www/index.html
+          npx cap init "$APP_NAME" com.studytracker.app --web-dir=www
+          npx cap add android
+          D=android/app/src/main/java/com/studytracker/app
+          mkdir -p $D
+          cp ../*.java $D/
+          python3 - <<'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          perms = '''<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              '''
+          svc = '''<service android:name=".FloatingTimerService" android:exported="false" android:foregroundServiceType="specialUse">
+                  <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Floating study timer overlay"/>
+              </service>
+              '''
+          s = s.replace('<application', perms + '<application', 1)
+          s = s.replace('</application>', svc + '</application>', 1)
+          open(p, 'w').write(s)
+          PY
+          npx cap sync android
+      - name: Custom app icon
+        if: ${{ hashFiles('icon.png') != '' }}
+        run: |
+          python3 -m pip install --break-system-packages pillow
+          cd app
+          python3 - <<'PY'
+          from PIL import Image
+          import shutil
+          src = Image.open('../icon.png').convert('RGBA')
+          w, h = src.size
+          s = min(w, h)
+          left, top = (w - s) // 2, (h - s) // 2
+          src = src.crop((left, top, left + s, top + s))
+          sizes = {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192}
+          res = 'android/app/src/main/res'
+          for d, px in sizes.items():
+              img = src.resize((px, px), Image.LANCZOS)
+              img.save(f'{res}/mipmap-{d}/ic_launcher.png')
+              img.save(f'{res}/mipmap-{d}/ic_launcher_round.png')
+          shutil.rmtree(f'{res}/mipmap-anydpi-v26', ignore_errors=True)
+          PY
+      - name: Build APK
+        run: |
+          cd app/android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - name: Publish APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: Study Tracker APK ${{ github.run_number }}
+          files: app/android/app/build/outputs/apk/debug/app-debug.apk
+          
